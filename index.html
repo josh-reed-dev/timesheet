@@ -43,6 +43,20 @@ td.title { white-space: normal; min-width: 220px; }
 tr.sum td { font-weight: 600; border-bottom: 0; }
 .bar { display: inline-block; height: 6px; border-radius: 3px; background: var(--bar); vertical-align: middle; margin-left: 8px; }
 a { color: var(--accent); }
+button.day { border: 0; background: none; color: var(--accent); padding: 0; text-decoration: underline; }
+tr[data-day] { cursor: pointer; }
+#day { scroll-margin-top: 12px; }
+#day .controls { margin-bottom: 14px; }
+#day-close { margin-left: auto; }
+#day-totals { margin-bottom: 14px; }
+.hours { position: relative; height: 18px; color: var(--muted); font-size: 12px; }
+.hours span { position: absolute; white-space: nowrap; padding-left: 3px; }
+.proj { position: sticky; left: 0; width: max-content; max-width: 100%; font-size: 13px; padding: 8px 0 3px; }
+.track { position: relative; border-bottom: 1px solid var(--line); background: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px var(--hour)); }
+.track button { position: absolute; height: 20px; min-width: 4px; padding: 0; border: 0; border-radius: 4px; background: var(--bar); box-shadow: 0 0 0 1px var(--card); }
+.track button.approx { background: repeating-linear-gradient(45deg, var(--bar) 0 4px, var(--accent-soft) 4px 7px); }
+.track button.on, .track button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; z-index: 1; }
+#day-detail { margin-top: 12px; overflow-wrap: anywhere; }
 .err { color: var(--danger); }
 ol { padding-left: 20px; margin: 8px 0; }
 </style>
@@ -82,6 +96,19 @@ ol { padding-left: 20px; margin: 8px 0; }
       <div class="totals" id="totals"></div>
     </section>
 
+    <section class="card" id="day" hidden>
+      <h2 id="day-title"></h2>
+      <div class="controls">
+        <button id="day-prev" aria-label="Previous day">‹ Prev</button>
+        <input type="date" id="day-date" aria-label="Day">
+        <button id="day-next" aria-label="Next day">Next ›</button>
+        <button class="link" id="day-close">Close</button>
+      </div>
+      <div class="totals" id="day-totals"></div>
+      <div class="scroll" id="day-chart"></div>
+      <div id="day-detail" aria-live="polite"></div>
+    </section>
+
     <section class="card">
       <h2>By day</h2>
       <div class="scroll"><table id="days"></table></div>
@@ -97,7 +124,7 @@ ol { padding-left: 20px; margin: 8px 0; }
 </main>
 
 <script>
-const SRC = "https://api.github.com/repos/josh-reed-dev/autopilot/contents/time/summary.json";
+const TIME = "https://api.github.com/repos/josh-reed-dev/autopilot/contents/time/";
 const ISSUE = "https://github.com/josh-reed-dev/autopilot/issues/";
 const KEY = "timesheet-token";
 const $ = (id) => document.getElementById(id);
@@ -107,6 +134,7 @@ const store = {
   clear() { try { localStorage.removeItem(KEY); } catch (e) {} },
 };
 let rows = [], token = store.get();
+let day = null, blocks = null, bars = []; // the open day, every block (loaded when a day is first opened), the bars drawn
 
 const iso = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 const h = (n) => n.toFixed(2);
@@ -125,8 +153,10 @@ function ranges() {
   };
 }
 
+const get = (file) => fetch(TIME + file, { headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github.raw+json" }, cache: "no-store" });
+
 async function load() {
-  const r = await fetch(SRC, { headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github.raw+json" }, cache: "no-store" });
+  const r = await get("summary.json");
   if (r.status === 401 || r.status === 403 || r.status === 404) throw new Error("GitHub refused the token (" + r.status + "). Check it can read the autopilot repo's contents.");
   if (!r.ok) throw new Error("Couldn't load hours (" + r.status + ").");
   const data = await r.json();
@@ -163,8 +193,9 @@ function render() {
     dayKeys.map((d) => {
       const t = Object.values(days[d]).reduce((s, x) => s + x, 0);
       const label = new Date(d + "T12:00").toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
-      return `<tr><td>${label}</td>${projects.map((p) => `<td class="num">${days[d][p] ? h(days[d][p]) : ""}</td>`).join("")}<td class="num"><b>${h(t)}</b></td><td><span class="bar" style="width:${Math.round((t / max) * 120)}px"></span></td></tr>`;
+      return `<tr data-day="${d}"><td><button type="button" class="day">${label}</button></td>${projects.map((p) => `<td class="num">${days[d][p] ? h(days[d][p]) : ""}</td>`).join("")}<td class="num"><b>${h(t)}</b></td><td><span class="bar" style="width:${Math.round((t / max) * 120)}px"></span></td></tr>`;
     }).join("") : `<tr><td class="muted">No hours in this range.</td></tr>`;
+  if (day) renderDay();
 
   const issues = {};
   sel.forEach((r) => {
@@ -184,6 +215,127 @@ function render() {
 function desc(i) {
   const parts = [i.notes.map(esc).join("; "), i.prs.length ? "PRs: " + i.prs.map(PR).join(", ") : ""].filter(Boolean);
   return parts.length ? `<div class="desc">${parts.join(" · ")}</div>` : "";
+}
+
+async function openDay(d) {
+  const opening = !day;
+  day = d;
+  $("day").hidden = false;
+  $("day-date").value = d;
+  $("day-title").textContent = new Date(d + "T12:00").toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+  if (blocks) renderDay();
+  else dayMessage("Loading…");
+  if (opening) $("day").scrollIntoView({ block: "start" });
+  if (blocks) return;
+  const asked = token;
+  try {
+    const r = await get("blocks.json");
+    if (r.status === 404) throw new Error("Start and end times aren't published yet. They come with the next sync.");
+    if (!r.ok) throw new Error("Couldn't load the day's times (" + r.status + ").");
+    const data = await r.json();
+    if (token !== asked) return;
+    blocks = data.blocks;
+    if (day) renderDay();
+  } catch (e) {
+    if (token === asked && !blocks) dayMessage(e.message, "err");
+  }
+}
+
+function closeDay() { day = null; bars = []; $("day").hidden = true; }
+
+function moveDay(n) { const d = new Date(day + "T12:00"); d.setDate(d.getDate() + n); openDay(iso(d)); }
+
+function dayMessage(text, cls = "muted") {
+  bars = [];
+  $("day-totals").innerHTML = $("day-detail").innerHTML = "";
+  $("day-chart").innerHTML = `<span class="${cls}">${esc(text)}</span>`;
+}
+
+// Minutes into the day, read from the timestamp itself so a viewer in another time zone sees the same clock times.
+const minute = (stamp) => (stamp.slice(0, 10) > day ? 1440 : +stamp.slice(11, 13) * 60 + +stamp.slice(14, 16) + +stamp.slice(17, 19) / 60);
+function clock(m) {
+  const t = Math.floor(m) % 1440, hr = Math.floor(t / 60);
+  return (hr % 12 || 12) + ":" + String(t % 60).padStart(2, "0") + (hr < 12 ? " AM" : " PM");
+}
+
+// Joins one piece of work's overlapping or back-to-back blocks (many are logged minutes apart) into single bars.
+function dayBars(list) {
+  const last = {}, out = [];
+  list.map((b) => ({ ...b, from: Date.parse(b.start), to: Date.parse(b.end) })).sort((a, b) => a.from - b.from).forEach((b) => {
+    const approx = b.host === "manual", k = JSON.stringify([b.project, b.issue, b.note, approx]), bar = last[k];
+    if (bar && b.from <= bar.to + 60000) {
+      if (b.to > bar.to) { bar.to = b.to; bar.right = minute(b.end); }
+      addNew(bar.prs, b.prs);
+    } else {
+      out.push(last[k] = { project: b.project, issue: b.issue, title: b.title, notes: b.note ? [b.note] : [], prs: [...(b.prs || [])], approx, from: b.from, to: b.to, left: minute(b.start), right: minute(b.end) });
+    }
+  });
+  return out;
+}
+
+function clockHours(list) {
+  let ms = 0, end = 0;
+  list.map((b) => [Date.parse(b.start), Date.parse(b.end)]).sort((a, b) => a[0] - b[0]).forEach(([s, e]) => {
+    ms += Math.max(0, e - Math.max(s, end));
+    end = Math.max(end, e);
+  });
+  return ms / 3600000;
+}
+
+function renderDay() {
+  if (!blocks) return;
+  const p = $("project").value, mine = (x) => x.day === day && (!p || x.project === p);
+  const list = blocks.filter(mine), hours = {};
+  if (!list.length) { dayMessage(p ? `No ${p} time on this day.` : "No time on this day."); return; }
+  rows.filter(mine).forEach((r) => (hours[r.project] = (hours[r.project] || 0) + r.hours));
+  const total = Object.values(hours).reduce((s, x) => s + x, 0);
+  $("day-totals").innerHTML = `<div class="total"><div class="n">${h(clockHours(list))}h</div><div class="l">Clock time (overlaps counted once)</div></div>` +
+    `<div class="total"><div class="n">${h(total)}h</div><div class="l">Tracked hours (each project in full)</div></div>`;
+
+  bars = dayBars(list);
+  // Whole hours around the day's work, at least four so a short day isn't stretched.
+  let a = Math.floor(Math.min(...bars.map((b) => b.left)) / 60), z = Math.ceil(Math.max(...bars.map((b) => b.right)) / 60);
+  z = Math.min(24, Math.max(z, a + 4));
+  a = Math.min(a, z - 4);
+  const span = z - a, step = span <= 6 ? 1 : span <= 14 ? 2 : 3, x = (m) => ((m - a * 60) / (span * 60)) * 100;
+  let ticks = "";
+  for (let t = a; t < z; t += step) ticks += `<span style="left:${x(t * 60)}%">${t % 12 || 12} ${t < 12 ? "AM" : "PM"}</span>`;
+  $("day-chart").innerHTML = `<div style="min-width:${span * 36}px;--hour:${100 / span}%"><div class="hours">${ticks}</div>` +
+    [...new Set(bars.map((b) => b.project))].sort().map((name) => {
+      const lanes = []; // when each lane is next free; work that overlaps in one project goes on separate lanes
+      const html = bars.map((b, i) => {
+        if (b.project !== name) return "";
+        let lane = lanes.findIndex((end) => end <= b.from);
+        if (lane < 0) lane = lanes.length;
+        lanes[lane] = b.to;
+        const label = esc(`${times(b)}, ${b.issue ? "#" + b.issue + " " + b.title : b.notes[0] || "No issue"}`);
+        return `<button type="button" data-bar="${i}" class="${b.approx ? "approx" : ""}" style="left:${x(b.left)}%;width:${Math.max(0, x(b.right) - x(b.left))}%;top:${lane * 24 + 2}px" title="${label}" aria-label="${label}"></button>`;
+      }).join("");
+      return `<div class="proj">${esc(name)} <span class="muted">${h(hours[name] || 0)}h</span></div><div class="track" style="height:${lanes.length * 24 + 1}px">${html}</div>`;
+    }).join("") + `</div>`;
+  $("day-detail").innerHTML = '<span class="muted">Tap a bar to see what it was.</span>';
+}
+
+const times = (b) => `${clock(b.left)} – ${clock(b.right)}`;
+
+// Short bars are only a few pixels wide, so a tap next to one picks the nearest bar on that lane.
+function tapDay(e) {
+  const track = e.target.closest(".track");
+  if (!track) return;
+  let hit = e.target.closest("button");
+  if (!hit) {
+    let best = 16;
+    track.querySelectorAll("button").forEach((el) => {
+      const r = el.getBoundingClientRect(), gap = Math.max(r.left - e.clientX, e.clientX - r.right, 0);
+      if (e.clientY >= r.top - 2 && e.clientY <= r.bottom + 2 && gap < best) { best = gap; hit = el; }
+    });
+  }
+  if (!hit) return;
+  track.parentNode.querySelectorAll("button.on").forEach((el) => el.classList.remove("on"));
+  hit.classList.add("on");
+  const b = bars[hit.dataset.bar];
+  $("day-detail").innerHTML = `<b>${times(b)}</b> <span class="muted">${h((b.to - b.from) / 3600000)}h · ${esc(b.project)}${b.approx ? " · added by hand, so the time of day is approximate" : ""}</span>` +
+    `<div>${b.issue ? `<a href="${ISSUE}${b.issue}" target="_blank" rel="noopener">#${b.issue}</a> ${esc(b.title)}` : '<span class="muted">No issue</span>'}</div>${desc(b)}`;
 }
 
 function csv() {
@@ -216,8 +368,14 @@ async function start() {
 
 $("token-form").addEventListener("submit", (e) => { e.preventDefault(); token = $("token").value.trim(); store.set(token); $("token").value = ""; $("login-err").textContent = ""; start(); });
 ["from", "to", "project"].forEach((id) => $(id).addEventListener("change", () => { document.querySelectorAll("#ranges button").forEach((x) => x.classList.remove("on")); render(); }));
+$("days").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-day]"); if (tr) openDay(tr.dataset.day); });
+$("day-prev").addEventListener("click", () => moveDay(-1));
+$("day-next").addEventListener("click", () => moveDay(1));
+$("day-date").addEventListener("change", () => { if ($("day-date").value) openDay($("day-date").value); });
+$("day-close").addEventListener("click", closeDay);
+$("day-chart").addEventListener("click", tapDay);
 $("csv").addEventListener("click", csv);
-$("signout").addEventListener("click", () => { store.clear(); token = null; start(); });
+$("signout").addEventListener("click", () => { store.clear(); token = null; blocks = null; closeDay(); start(); });
 start();
 </script>
 </body>
